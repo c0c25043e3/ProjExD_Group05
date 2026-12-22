@@ -1,6 +1,7 @@
 import os
 import random
 import sys
+import time
 
 import pygame as pg
 
@@ -326,6 +327,149 @@ class Button:
         """指定座標がボタン内か判定する。"""
         return self.rct.collidepoint(pos)
 
+class EatingMashGame:
+    """スペース連打でご飯をたくさん食べてMPをためるミニゲーム（EVENT 4）。"""
+
+    TIME_LIMIT = 4.0  # 制限時間（秒）
+    GOAL_COUNT = 20   # ノルマ完食数
+    MP_RATE = 2       # 1杯あたりのMP増減倍率
+
+    def __init__(
+        self,
+        screen: pg.Surface,
+        clock: pg.time.Clock,
+        char: Character,
+        start_ticks: int,
+        font_lg: pg.font.Font,
+        font_md: pg.font.Font,
+        font_sm: pg.font.Font,
+    ) -> None:
+        self.screen = screen
+        self.clock = clock
+        self.char = char
+        self.start_ticks = start_ticks
+        self.font_lg = font_lg
+        self.font_md = font_md
+        self.font_sm = font_sm
+        # リーダーのフォルダにある背景透過済みアヒル画像をそのまま読み込む
+        self.char_img = load_image_scaled("picture/こうかとん8bit.png", 170, use_alpha=True)
+        self.event_start = time.time()
+        self.count = 0
+        self.eat_anim = 0
+        self.crumbs: list[list[float]] = []
+
+    def _draw_bowl(self, cx: int, cy: int) -> None:
+        """どんぶりご飯を描画する（ノルマ達成で金色のおかわり大盛りになる）。"""
+        pg.draw.ellipse(self.screen, BLUE, (cx - 65, cy, 130, 55))
+        pg.draw.rect(self.screen, BLUE, (cx - 65, cy, 130, 26))
+        pg.draw.line(self.screen, WHITE, (cx - 65, cy + 25), (cx + 65, cy + 25), 2)
+
+        rice_color = GOLD if self.count >= self.GOAL_COUNT else WHITE
+        mound_h = 34 if self.count >= self.GOAL_COUNT else max(12, 34 - self.count)
+        rice_rect = pg.Rect(cx - 56, cy - mound_h + 12, 112, mound_h * 2)
+        pg.draw.ellipse(self.screen, rice_color, rice_rect)
+        pg.draw.ellipse(self.screen, BLACK, rice_rect, 2)
+
+        pg.draw.circle(self.screen, (145, 85, 45), (cx - 18, cy - mound_h + 22), 11)
+        pg.draw.circle(self.screen, (255, 165, 50), (cx + 18, cy - mound_h + 24), 10)
+
+    def run(self) -> bool:
+        """ミニゲームのメインループを実行する。"""
+        sound_manager.play_bgm("event")
+
+        while True:
+            total_rem = get_remaining_sec(self.start_ticks)
+            if total_rem <= 0:
+                return True
+
+            rem = self.TIME_LIMIT - (time.time() - self.event_start)
+            if rem <= 0:
+                mp_diff = (self.count - self.GOAL_COUNT) * self.MP_RATE
+                sound_manager.play_se("radar_near" if mp_diff >= 0 else "radar_far")
+                self.char.add_mp(mp_diff)
+                pg.time.delay(450)
+                return True
+
+            for event in pg.event.get():
+                if event.type == pg.QUIT:
+                    return False
+                if event.type == pg.KEYDOWN and event.key == pg.K_SPACE:
+                    self.count += 1
+                    self.eat_anim = 4
+                    sound_manager.play_se("tick")
+                    for _ in range(5):
+                        self.crumbs.append([
+                            float(WIDTH // 2 + 60 + random.randint(-20, 20)),
+                            float(330 + random.randint(-10, 10)),
+                            random.uniform(-3.5, 3.5),
+                            random.uniform(-5.0, -1.5),
+                            18.0,
+                        ])
+
+            draw_gradient_background(self.screen, (20, 26, 38), (10, 12, 18))
+            draw_status(self.screen, self.font_md, self.font_sm, self.char, total_rem)
+            draw_box_label(
+                self.screen, self.font_md, "EVENT 4：ご飯タイム（SPACE連打）",
+                (WIDTH // 2, 130), SUPREME_RED, pad_x=20, pad_y=6,
+            )
+
+            panel = pg.Rect(60, 165, WIDTH - 120, 435)
+            pg.draw.rect(self.screen, BLACK, panel.move(6, 6))
+            pg.draw.rect(self.screen, DARK_PANEL, panel)
+            pg.draw.rect(self.screen, WHITE, panel, 2)
+
+            draw_gauge(
+                self.screen, (90, 182, WIDTH - 180, 16), rem, self.TIME_LIMIT,
+                GREEN if rem > self.TIME_LIMIT * 0.3 else SUPREME_RED,
+            )
+            draw_text(
+                self.screen, self.font_lg, "SPACE連打で ご飯をいっぱい食べろ！",
+                (WIDTH // 2, 232), GOLD, center=True,
+            )
+
+            bounce = -8 if self.eat_anim > 0 else 0
+            self.eat_anim = max(0, self.eat_anim - 1)
+            char_pos = (WIDTH // 2 - 100, 340 + bounce)
+            if self.char_img is not None:
+                self.screen.blit(self.char_img, self.char_img.get_rect(center=char_pos))
+            else:
+                self.char.draw(self.screen, char_pos)
+
+            self._draw_bowl(WIDTH // 2 + 115, 355)
+
+            for p in self.crumbs[:]:
+                p[0] += p[2]
+                p[1] += p[3]
+                p[3] += 0.35
+                p[4] -= 1
+                if p[4] <= 0:
+                    self.crumbs.remove(p)
+                else:
+                    pg.draw.circle(self.screen, (255, 165, 50), (int(p[0]), int(p[1])), 4)
+
+            mp_diff = (self.count - self.GOAL_COUNT) * self.MP_RATE
+            sign = "+" if mp_diff >= 0 else ""
+            draw_text(
+                self.screen, self.font_lg, f"食べた量：{self.count} 杯   (MP {sign}{mp_diff})",
+                (WIDTH // 2, 462), GOLD if mp_diff >= 0 else SUPREME_RED, center=True,
+            )
+            draw_gauge(
+                self.screen, (WIDTH // 2 - 200, 498, 400, 22), self.count, self.GOAL_COUNT,
+                GREEN if self.count >= self.GOAL_COUNT else (255, 165, 50),
+            )
+            msg = (
+                "おかわり突入！まだまだ食べられる！！"
+                if self.count >= self.GOAL_COUNT
+                else f"ノルマ {self.GOAL_COUNT} 杯まで あと {self.GOAL_COUNT - self.count} 杯！"
+            )
+            draw_text(
+                self.screen, self.font_md, msg, (WIDTH // 2, 555),
+                GREEN if self.count >= self.GOAL_COUNT else WHITE, center=True,
+            )
+
+            pg.display.update()
+            self.clock.tick(60)
+
 
 def get_remaining_sec(start_ticks: int) -> int:
     """制限時間までの残り秒数を返す。"""
@@ -370,7 +514,6 @@ def draw_boss_image(
         screen.blit(boss_img, img_rct)
     else:
         pg.draw.rect(screen, SUPREME_RED, (center[0] - 75, center[1] - 75, 150, 150))
-
 
 def run_choice_event(
     screen: pg.Surface,
@@ -513,21 +656,22 @@ def main() -> None:
             sound_manager.play_se("warp")
 
             # ▼ 他のメンバーが作ったイベントを差し込む場所 ▼
-            # 例：
-            # if event_num == 4:
-            #     keep_running = event_4.run(screen, clock, char, start_ticks)
-            # else:
-            keep_running = run_choice_event(
-                screen,
-                clock,
-                char,
-                bg_images,
-                EVENTS[event_num],
-                start_ticks,
-                font_lg,
-                font_md,
-                font_sm,
-            )
+            if event_num == 4:
+                keep_running = EatingMashGame(
+                    screen, clock, char, start_ticks, font_lg, font_md, font_sm
+                ).run()
+            else:
+                keep_running = run_choice_event(
+                    screen,
+                    clock,
+                    char,
+                    bg_images,
+                    EVENTS[event_num],
+                    start_ticks,
+                    font_lg,
+                    font_md,
+                    font_sm,
+                )
 
             if not keep_running:
                 return
